@@ -1,0 +1,198 @@
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["views"]
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = "file:../lab.sqlite"
+}
+
+model Container {
+  id           String             @id
+  kind         String
+  label        String
+  barcode      String?            @unique
+  uses         StepRunContainer[]
+  entries      StockEntry[]
+  objects      InventoryEvent[]   @relation("object")
+  destinations InventoryEvent[]   @relation("destination")
+
+  @@map("container")
+}
+
+model Material {
+  id         String  @id
+  name       String
+  category   String
+  unit       String  @map("stock_unit")
+  requiresQc Boolean @default(true) @map("requires_qc")
+  lots       Lot[]
+
+  @@map("material")
+}
+
+model Supplier {
+  id       String    @id
+  name     String
+  receipts Receipt[]
+  lots     Lot[]
+
+  @@map("supplier")
+}
+
+model Receipt {
+  id               String           @id
+  supplierId       String           @map("supplier_id")
+  supplier         Supplier         @relation(fields: [supplierId], references: [id])
+  deliveryRef      String           @map("delivery_ref")
+  purchaseOrderRef String?          @map("purchase_order_ref")
+  receivedAt       String           @map("received_at")
+  events           InventoryEvent[]
+
+  @@unique([supplierId, deliveryRef])
+  @@map("receipt")
+}
+
+model Lot {
+  id             String        @id
+  materialId     String        @map("material_id")
+  material       Material      @relation(fields: [materialId], references: [id])
+  origin         String
+  supplierId     String?       @map("supplier_id")
+  supplier       Supplier?     @relation(fields: [supplierId], references: [id])
+  supplierLotRef String?       @map("supplier_lot_ref")
+  expiresAt      String?       @map("expires_at")
+  entries        StockEntry[]
+  decisions      QcDecision[]
+  certificates   Certificate[]
+
+  @@unique([materialId, supplierId, supplierLotRef])
+  @@map("lot")
+}
+
+model Certificate {
+  id          String @id
+  lotId       String @map("lot_id")
+  lot         Lot    @relation(fields: [lotId], references: [id])
+  documentRef String @map("document_ref")
+
+  @@map("certificate")
+}
+
+model Experiment {
+  id   String    @id
+  name String
+  runs StepRun[]
+
+  @@map("experiment")
+}
+
+model StepRun {
+  id           String              @id
+  experimentId String              @map("experiment_id")
+  experiment   Experiment          @relation(fields: [experimentId], references: [id])
+  name         String              @map("step_name")
+  startedAt    String              @map("started_at")
+  finishedAt   String?             @map("finished_at")
+  repeatOfId   String?             @map("repeat_of_step_run_id")
+  repeatOf     StepRun?            @relation("repeat", fields: [repeatOfId], references: [id])
+  repeats      StepRun[]           @relation("repeat")
+  containers   StepRunContainer[]
+  dependencies StepRunDependency[] @relation("dependent")
+  dependents   StepRunDependency[] @relation("required")
+  events       InventoryEvent[]
+
+  @@map("step_run")
+}
+
+model StepRunContainer {
+  runId       String    @map("step_run_id")
+  containerId String    @map("container_id")
+  run         StepRun   @relation(fields: [runId], references: [id])
+  container   Container @relation(fields: [containerId], references: [id])
+
+  @@id([runId, containerId])
+  @@map("step_run_container")
+}
+
+model StepRunDependency {
+  runId      String  @map("step_run_id")
+  requiredId String  @map("depends_on_run_id")
+  run        StepRun @relation("dependent", fields: [runId], references: [id])
+  required   StepRun @relation("required", fields: [requiredId], references: [id])
+
+  @@id([runId, requiredId])
+  @@map("step_run_dependency")
+}
+
+model InventoryEvent {
+  id            String            @id
+  kind          String
+  stepId        String?           @map("step_run_id")
+  step          StepRun?          @relation(fields: [stepId], references: [id])
+  receiptId     String?           @map("receipt_id")
+  receipt       Receipt?          @relation(fields: [receiptId], references: [id])
+  actor         String            @map("actor_id")
+  occurredAt    String            @map("occurred_at")
+  recordedAt    String            @default(dbgenerated("CURRENT_TIMESTAMP")) @map("recorded_at")
+  order         BigInt            @unique @map("event_order")
+  containerId   String?           @map("moved_container_id")
+  container     Container?        @relation("object", fields: [containerId], references: [id])
+  destinationId String?           @map("to_parent_id")
+  destination   Container?        @relation("destination", fields: [destinationId], references: [id])
+  entries       StockEntry[]
+  decision      QcDecision?
+  request       OperationRequest?
+
+  @@map("inventory_event")
+}
+
+model StockEntry {
+  eventId     String         @map("event_id")
+  line        Int            @map("line_no")
+  lotId       String         @map("lot_id")
+  containerId String         @map("container_id")
+  delta       Decimal        @map("quantity_delta")
+  event       InventoryEvent @relation(fields: [eventId], references: [id])
+  lot         Lot            @relation(fields: [lotId], references: [id])
+  container   Container      @relation(fields: [containerId], references: [id])
+
+  @@id([eventId, line])
+  @@map("stock_entry")
+}
+
+model QcDecision {
+  eventId String         @id @map("event_id")
+  event   InventoryEvent @relation(fields: [eventId], references: [id])
+  lotId   String         @map("lot_id")
+  lot     Lot            @relation(fields: [lotId], references: [id])
+  outcome String
+  reason  String?
+
+  @@map("qc_decision")
+}
+
+model OperationRequest {
+  id      String         @id
+  event   InventoryEvent @relation(fields: [id], references: [id])
+  payload String
+
+  @@map("operation_request")
+}
+
+view StockBalance {
+  lotId       String  @map("lot_id")
+  containerId String  @map("container_id")
+  quantity    Decimal
+
+  @@unique([lotId, containerId])
+  @@map("stock_balance")
+}
+
+view ContainerLocation {
+  containerId String  @unique @map("container_id")
+  parentId    String? @map("parent_id")
+
+  @@map("current_container_location")
+}

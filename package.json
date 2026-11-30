@@ -1,0 +1,17 @@
+{
+  "name": "adaptyv-inventory-mvp",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.3.0"
+  },
+  "scripts": {
+    "demo": "node cli.ts demo",
+    "test": "node --test inventory.test.ts"
+  },
+  "dependencies": {
+    "@prisma/client": "^6.19.3",
+    "prisma": "^6.19.3",
+    "zod": "^4.6.7"
+  }
+}
