@@ -29,7 +29,7 @@ node cli.ts location lab.sqlite T2
 node cli.ts stock lab.sqlite X
 ```
 
-E2, E3 and E4 are caller-issued operation IDs. Repeating an identical command with the same ID is safe. Reusing the ID with a different payload is rejected. S3 is the optional step run. Run `node cli.ts` to print the command syntax.
+E2, E3 and E4 are caller-issued event IDs. Each action needs a fresh ID: reusing one, even with an identical payload, is rejected with `DUPLICATE_EVENT_ID`. S3 is the optional step run. Run `node cli.ts` to print the command syntax. Every command prints JSON; a trailing `--json` argument is accepted for compatibility and has no effect.
 
 ## Use the inventory service from TypeScript
 
@@ -57,16 +57,15 @@ try {
 }
 ```
 
-[InventoryService](inventory.ts) also exposes `consume`, `move`, and `location`. It validates write arguments and checks the source balance before posting a debit. The CLI translates its inputs into calls to these methods. The [Prisma schema](prisma/schema.prisma) defines the typed models and relations. Database initialization installs the SQL views and constraints.
+[InventoryService](inventory.ts) also exposes `consume`, `move`, and `location`. It validates write arguments and checks the source balance before posting a debit. The service composes [InventoryOperations](operations.ts) for writes and [InventoryReports](reports.ts) for queries, with the shared validation rules in [schemas.ts](schemas.ts). The CLI translates its inputs into calls to these methods. The [Prisma schema](prisma/schema.prisma) defines the typed models and relations. Database initialization installs the SQL views and constraints.
 
 ## Data model
 
 - **Material, lot, supplier, receipt, certificate and QC decision** describe the item, the batch it came from, and its approval history.
 - **Container** identifies a tube, well, plate, box or location. Placement and move events determine its parent. Following those parents gives the current path.
 - **Experiment, step run, run dependency and run container** identify an actual attempt, its prerequisites and the vessels involved. A run can exist with zero inventory events.
-- **Inventory event** records an action, its actor and time. An optional step run connects the action to an experiment.
+- **Inventory event** records an action, its actor and time. An optional step run connects the action to an experiment. Its ID is caller-issued and unique per action.
 - **Stock entry** records a signed quantity for one lot in one container. A transfer writes two entries. A container move writes zero. Grouping entries by lot and container gives on-hand balances.
-- **Operation request** stores the original service arguments so the service can distinguish a retry from conflicting reuse of an ID.
 
 For example, to trace consumption of L42 to an experiment in the demo database:
 
@@ -86,7 +85,7 @@ This returns E4, experiment X8, step S3, tube T2 and 5 µL.
 
 [InventoryService](inventory.ts) implements transfers, consumption, moves, and current stock and location queries. [The seed](example.sql) supplies the receipt, incoming QC, vessels and experiment. [The schema](schema.sql) also describes workflows such as pooling, disposal and production that have no CLI command yet.
 
-The service logs actions at the current UTC time and uses whole quantities in the material's stock unit. Use a smaller stock unit when finer precision is needed. A single SQLite write transaction serializes the source balance check, updates, and retry record. The service rolls back a failed action in full.
+The service logs actions at the current UTC time and uses whole quantities in the material's stock unit. Use a smaller stock unit when finer precision is needed. A single SQLite write transaction serializes the ID, reference and balance checks with the event and its entries. The service rolls back a failed action in full.
 
 The stock report computes usable quantity from the latest lot QC decision and lot expiry. Storage-condition exposure, downstream QC propagation, in-process holds, and reservations are outside this demo. Write commands record physical actions and check on-hand quantity. Direct SQL writes bypass service checks. The demo assumes stock is held in valid vessels and that initialized container placements reflect the physical lab.
 
@@ -102,4 +101,4 @@ node cli.ts location lab.sqlite T2
 echo '{"kind":"transfer","id":"agent-transfer-1","actor":"Sam","lot":"L42","source":"T1","destination":"T2","quantity":10}' | node cli.ts execute lab.sqlite
 ```
 
-Success writes one JSON result to stdout. Retrying the same transfer returns the original event ID and `replayed: true`. Failures write an error object to stderr and exit with status 1. For insufficient stock, the error includes the requested quantity, source balance, and unit.
+Success writes one JSON result with the event ID to stdout. Reusing an event ID, even with an identical payload, fails with `DUPLICATE_EVENT_ID`. Failures write an error object to stderr and exit with status 1. For insufficient stock, the error includes the requested quantity, source balance, and unit. Unknown lot, container and step-run references fail with `UNKNOWN_LOT`, `UNKNOWN_CONTAINER` and `UNKNOWN_STEP`. Moving a container to its current parent fails with `ALREADY_AT_DESTINATION`, and running `init` on an initialized database fails with `ALREADY_INITIALIZED`.

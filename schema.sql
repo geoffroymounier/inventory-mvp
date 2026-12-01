@@ -86,7 +86,7 @@ CREATE TABLE step_run_dependency (
     CHECK (step_run_id <> depends_on_run_id)
 );
 
--- One recorded action. Reuse its ID on a retry.
+-- One recorded action. Issue a fresh ID for each action; the primary key rejects reuse.
 CREATE TABLE inventory_event (
     id text PRIMARY KEY,
     kind text NOT NULL CHECK (kind IN (
@@ -167,9 +167,4 @@ GROUP BY s.lot_id, s.container_id;
 --    current QC, expiry and storage history; reservations belong to planning.
 --    lot.expires_at is a lot-wide deadline. Condition-specific expiry requires
 --    an explicit stability policy and storage-condition history beyond this sketch.
--- Payload equality makes retries safe and catches conflicting reuse of an operation ID.
-CREATE TABLE operation_request (
-    id text PRIMARY KEY REFERENCES inventory_event(id),
-    payload text NOT NULL
-);
 COMMIT;

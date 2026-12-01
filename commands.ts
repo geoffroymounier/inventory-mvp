@@ -1,11 +1,10 @@
 import { z } from 'zod';
+import { action, identifier, quantity } from './schemas.ts';
 
-const identifier = z.string().regex(/\S/, 'Expected a non-empty ID');
-const action = z.object({ id: identifier, actor: identifier, step: identifier.optional() });
 const withdrawal = action.extend({
   lot: identifier,
   source: identifier,
-  quantity: z.number().int().positive(),
+  quantity,
 });
 
 export const commandSchema = z.discriminatedUnion('kind', [

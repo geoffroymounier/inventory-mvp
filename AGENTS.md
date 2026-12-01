@@ -24,10 +24,10 @@ Choose the command that matches what physically happened:
 - `transfer` moves a positive quantity of one lot between distinct containers.
 - `consume` records material used up from one container.
 
-Pass one JSON object on stdin to `node cli.ts execute <database-path>`. Use the actor for the recorded action and the optional step-run ID when known. Quantities are whole numbers in the material's stock unit. Use a unique operation ID for each physical action. For a retry of that same action, reuse the original ID and payload.
+Pass one JSON object on stdin to `node cli.ts execute <database-path>`. Use the actor for the recorded action and the optional step-run ID when known. Quantities are whole numbers in the material's stock unit. Use a unique event ID for each physical action. A reused ID is rejected with `DUPLICATE_EVENT_ID`, even when the payload is identical, so choose a fresh ID after any failure.
 
-On success, read the event ID from stdout. A result with `replayed: true` means the original action was already recorded. On failure, read the JSON error from stderr and check the exit code. For `INSUFFICIENT_STOCK`, report the source balance, requested quantity and unit. For `OPERATION_CONFLICT`, check which action the original ID referred to before proceeding.
+On success, read the event ID from stdout. On failure, read the JSON error from stderr and check the exit code. For `INSUFFICIENT_STOCK`, report the source balance, requested quantity and unit. For `DUPLICATE_EVENT_ID`, the event already exists; pick a fresh ID. Unknown lot, container and step-run references fail with `UNKNOWN_LOT`, `UNKNOWN_CONTAINER` and `UNKNOWN_STEP`; a move to the container's current parent fails with `ALREADY_AT_DESTINATION`; and `init` on an initialized database fails with `ALREADY_INITIALIZED`.
 
 ## Change the project
 
-Command validation and discovery live in `commands.ts`, inventory operations in `inventory.ts`, and database relationships in `prisma/schema.prisma`. Run `npm test` and `node cli.ts demo` after changing inventory behavior.
+Command validation lives in `schemas.ts` and `commands.ts`, write operations in `operations.ts`, and stock and location reports in `reports.ts`; `inventory.ts` composes them into `InventoryService`. Database relationships live in `prisma/schema.prisma`. Run `npm test` and `node cli.ts demo` after changing inventory behavior.

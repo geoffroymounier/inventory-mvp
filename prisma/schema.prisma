@@ -143,7 +143,6 @@ model InventoryEvent {
   destination   Container?        @relation("destination", fields: [destinationId], references: [id])
   entries       StockEntry[]
   decision      QcDecision?
-  request       OperationRequest?
 
   @@map("inventory_event")
 }
@@ -171,14 +170,6 @@ model QcDecision {
   reason  String?
 
   @@map("qc_decision")
-}
-
-model OperationRequest {
-  id      String         @id
-  event   InventoryEvent @relation(fields: [id], references: [id])
-  payload String
-
-  @@map("operation_request")
 }
 
 view StockBalance {
