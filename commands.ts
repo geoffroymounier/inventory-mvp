@@ -16,8 +16,7 @@ export const commandSchema = z.discriminatedUnion('kind', [
   message: 'Choose distinct source and destination containers',
 });
 
-export type Action = z.infer<typeof action>;
-export type Command = z.infer<typeof commandSchema>;
+type Command = z.infer<typeof commandSchema>;
 
 export function describeCommands() {
   return {

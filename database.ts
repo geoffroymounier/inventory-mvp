@@ -5,6 +5,16 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+export class InventoryError extends Error {
+  code: string;
+  details: Record<string, unknown>;
+  constructor(code: string, message: string, details: Record<string, unknown> = {}) {
+    super(message);
+    this.code = code;
+    this.details = details;
+  }
+}
+
 // The demo and tests each own a disposable database.
 export function openDatabase(path: string) {
   const temporary = path === ':memory:' ? mkdtempSync(join(tmpdir(), 'inventory-')) : undefined;
@@ -25,6 +35,10 @@ export function initializeExample(db: Database) {
   const read = (name: string) => readFileSync(new URL(name, import.meta.url), 'utf8');
   const setup = new DatabaseSync(db.filename, { enableForeignKeyConstraints: true });
   try {
+    const initialized = setup
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'container'")
+      .get();
+    if (initialized) throw new InventoryError('ALREADY_INITIALIZED', 'Database already initialized', { filename: db.filename });
     setup.exec(read('./schema.sql').replace(/COMMIT;\s*$/, '') + read('./example.sql') + '\nCOMMIT;');
   } finally { setup.close(); }
 }

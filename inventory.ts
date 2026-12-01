@@ -1,16 +1,24 @@
-import { commandSchema, type Action, type Command } from './commands.ts';
-import { type Database, locationPath, readLocations, utcTimestamp } from './database.ts';
-export { openDatabase, initializeExample } from './database.ts';
+import { z } from 'zod';
+import type { Prisma } from '@prisma/client';
+import { InventoryError, type Database, locationPath, readLocations, utcTimestamp } from './database.ts';
+export { openDatabase, initializeExample, InventoryError } from './database.ts';
 
-// Preserve operation identifiers and retry payloads in existing SQLite databases.
-function retryPayload(command: Command) {
-  const fields = [command.kind, command.actor, command.step ?? null];
-  switch (command.kind) {
-    case 'move': return JSON.stringify([...fields, command.container, command.destination]);
-    case 'consume': return JSON.stringify([...fields, command.lot, command.source, command.quantity]);
-    case 'transfer': return JSON.stringify([...fields, command.lot, command.source, command.destination, command.quantity]);
-  }
-}
+const identifier = z.string().regex(/\S/, 'Expected a non-empty ID');
+const action = z.object({ id: identifier, actor: identifier, step: identifier.optional() });
+const consumption = action.extend({
+  lotId: identifier,
+  sourceContainerId: identifier,
+  quantity: z.number().int().positive(),
+});
+const transfer = consumption.extend({ destinationContainerId: identifier }).refine(
+  input => input.sourceContainerId !== input.destinationContainerId,
+  { message: 'Choose distinct source and destination containers' },
+);
+const move = action.extend({ containerId: identifier, destinationContainerId: identifier });
+
+type Action = z.infer<typeof action>;
+type Consumption = z.infer<typeof consumption>;
+type Transaction = Prisma.TransactionClient;
 
 export class InventoryError extends Error {
   code: string;
@@ -26,61 +34,76 @@ export class InventoryService {
   private db: Database['client'];
   constructor(database: Database) { this.db = database.client; }
 
-  async execute(input: unknown) {
-    const command = commandSchema.parse(input);
-    const payload = retryPayload(command);
-    return this.db.$transaction(async tx => {
-      const prior = await tx.operationRequest.findUnique({ where: { id: command.id } });
-      if (prior) {
-        if (prior.payload !== payload) throw new InventoryError('OPERATION_CONFLICT', 'Operation ID already used for a different request', { eventId: command.id });
-        return { eventId: command.id, replayed: true };
-      }
-
-      const latest = await tx.inventoryEvent.aggregate({ _max: { order: true } });
-      const event = await tx.inventoryEvent.create({
-        data: {
-          id: command.id, kind: command.kind, actor: command.actor, stepId: command.step,
-          occurredAt: utcTimestamp(), order: (latest._max.order ?? 0n) + 1n,
-          containerId: command.kind === 'move' ? command.container : null,
-          destinationId: command.kind === 'move' ? command.destination : null,
-        },
-      });
-
-      if (command.kind === 'move') {
-        locationPath(await readLocations(tx), command.container);
-      } else {
-        const { lot, source, quantity } = command;
-        const balance = await tx.stockBalance.findUnique({
-          where: { lotId_containerId: { lotId: lot, containerId: source } },
-        });
-        if (!balance || balance.quantity.lessThan(quantity)) {
-          const item = await tx.lot.findUnique({ where: { id: lot }, select: { material: { select: { unit: true } } } });
-          throw new InventoryError('INSUFFICIENT_STOCK', 'Insufficient stock', {
-            lotId: lot, containerId: source, requested: quantity, onHand: balance?.quantity.toNumber() ?? 0,
-            unit: item?.material.unit ?? null,
-          });
-        }
-        const entries = [{ eventId: event.id, line: 1, lotId: lot, containerId: source, delta: -quantity }];
-        if (command.kind === 'transfer') {
-          entries.push({ eventId: event.id, line: 2, lotId: lot, containerId: command.destination, delta: quantity });
-        }
-        await tx.stockEntry.createMany({ data: entries });
-      }
-      await tx.operationRequest.create({ data: { id: event.id, payload } });
-      return { eventId: event.id, replayed: false };
+  async transfer(input: z.infer<typeof transfer>) {
+    const request = transfer.parse(input);
+    const { lotId, sourceContainerId, destinationContainerId, quantity } = request;
+    return this.recordAction(request, 'transfer', [lotId, sourceContainerId, destinationContainerId, quantity], async tx => {
+      await this.checkSourceBalance(tx, request);
+      await tx.stockEntry.createMany({ data: [
+        { eventId: request.id, line: 1, lotId, containerId: sourceContainerId, delta: -quantity },
+        { eventId: request.id, line: 2, lotId, containerId: destinationContainerId, delta: quantity },
+      ] });
     });
   }
 
-  transfer(action: Action, lot: string, source: string, destination: string, quantity: number) {
-    return this.execute({ ...action, kind: 'transfer', lot, source, destination, quantity });
+  async consume(input: Consumption) {
+    const request = consumption.parse(input);
+    const { lotId, sourceContainerId, quantity } = request;
+    return this.recordAction(request, 'consume', [lotId, sourceContainerId, quantity], async tx => {
+      await this.checkSourceBalance(tx, request);
+      await tx.stockEntry.create({
+        data: { eventId: request.id, line: 1, lotId, containerId: sourceContainerId, delta: -quantity },
+      });
+    });
   }
 
-  consume(action: Action, lot: string, source: string, quantity: number) {
-    return this.execute({ ...action, kind: 'consume', lot, source, quantity });
+  async move(input: z.infer<typeof move>) {
+    const request = move.parse(input);
+    const { containerId, destinationContainerId } = request;
+    return this.recordAction(request, 'move', [containerId, destinationContainerId], async tx => {
+      locationPath(await readLocations(tx), containerId);
+    }, { containerId, destinationId: destinationContainerId });
   }
 
-  move(action: Action, container: string, destination: string) {
-    return this.execute({ ...action, kind: 'move', container, destination });
+  private async checkSourceBalance(tx: Transaction, { lotId, sourceContainerId, quantity }: Consumption) {
+    const balance = await tx.stockBalance.findUnique({
+      where: { lotId_containerId: { lotId, containerId: sourceContainerId } },
+    });
+    if (balance && !balance.quantity.lessThan(quantity)) return;
+
+    const item = await tx.lot.findUnique({ where: { id: lotId }, select: { material: { select: { unit: true } } } });
+    throw new InventoryError('INSUFFICIENT_STOCK', 'Insufficient stock', {
+      lotId, containerId: sourceContainerId, requested: quantity, onHand: balance?.quantity.toNumber() ?? 0,
+      unit: item?.material.unit ?? null,
+    });
+  }
+
+  private recordAction(
+    { id, actor, step }: Action,
+    kind: 'transfer' | 'consume' | 'move',
+    payloadFields: (string | number)[],
+    apply: (tx: Transaction) => Promise<void>,
+    placement?: { containerId: string; destinationId: string },
+  ) {
+    // Keep the persisted payload format compatible with existing databases.
+    const payload = JSON.stringify([kind, actor, step ?? null, ...payloadFields]);
+    return this.db.$transaction(async tx => {
+      const prior = await tx.operationRequest.findUnique({ where: { id } });
+      if (prior) {
+        if (prior.payload !== payload) throw new InventoryError('OPERATION_CONFLICT', 'Operation ID already used for a different request', { eventId: id });
+        return { eventId: id, replayed: true };
+      }
+
+      const latest = await tx.inventoryEvent.aggregate({ _max: { order: true } });
+      await tx.inventoryEvent.create({ data: {
+        id, kind, actor, stepId: step, occurredAt: utcTimestamp(),
+        order: (latest._max.order ?? 0n) + 1n,
+        ...placement,
+      } });
+      await apply(tx);
+      await tx.operationRequest.create({ data: { id, payload } });
+      return { eventId: id, replayed: false };
+    });
   }
 
   async location(container: string) {

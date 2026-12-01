@@ -31,18 +31,33 @@ node cli.ts stock lab.sqlite X
 
 E2, E3 and E4 are caller-issued operation IDs. Repeating an identical command with the same ID is safe. Reusing the ID with a different payload is rejected. S3 is the optional step run. Run `node cli.ts` to print the command syntax.
 
-## Follow one transfer
+## Use the inventory service from TypeScript
 
-The caller submits named fields:
+Open an initialized database and call the inventory methods directly.
 
 ```ts
-await service.execute({
-  kind: 'transfer', id: 'E2', actor: 'Sam',
-  lot: 'L42', source: 'T1', destination: 'T2', quantity: 30,
-});
+import { InventoryService, openDatabase } from './inventory.ts';
+
+const db = openDatabase('lab.sqlite');
+const inventory = new InventoryService(db);
+
+try {
+  await inventory.transfer({
+    id: 'E2',
+    actor: 'Sam',
+    lotId: 'L42',
+    sourceContainerId: 'T1',
+    destinationContainerId: 'T2',
+    quantity: 30,
+  });
+
+  console.log(await inventory.stockReport('X'));
+} finally {
+  await db.close();
+}
 ```
 
-[Command schemas](commands.ts) validate IDs, whole positive quantities and distinct transfer endpoints. [InventoryService](inventory.ts) checks the source balance and posts the debit and credit. The [Prisma schema](prisma/schema.prisma) defines typed models and relations. Transfers, consumption, moves and retries run inside a Prisma transaction. Database initialization also installs the SQL views and constraints used by the take-home.
+[InventoryService](inventory.ts) also exposes `consume`, `move`, and `location`. It validates write arguments and checks the source balance before posting a debit. The CLI translates its inputs into calls to these methods. The [Prisma schema](prisma/schema.prisma) defines the typed models and relations. Database initialization installs the SQL views and constraints.
 
 ## Data model
 
