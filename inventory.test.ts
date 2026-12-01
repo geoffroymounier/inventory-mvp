@@ -15,7 +15,7 @@ test('duplicate ids, rollback, location, stock and experiment trace', async () =
   try {
     initializeExample(db);
     const service = new InventoryService(db);
-    const op = { id: 'T', actor: 'Sam', step: 'S3' };
+    const op = { id: 'T', actor: 'Sam' };
     const source = { lotId: 'L42', sourceContainerId: 'T1', quantity: 30 };
     const transfer = { ...op, ...source, destinationContainerId: 'T2' };
     assert.deepEqual(await service.transfer(transfer), { eventId: 'T' });
@@ -23,12 +23,14 @@ test('duplicate ids, rollback, location, stock and experiment trace', async () =
     await assertInventoryError(service.transfer({ ...transfer, quantity: 5 }), 'DUPLICATE_EVENT_ID', { eventId: 'T' });
     await assert.rejects(() => service.consume({ ...op, ...source, id: 'bad', sourceContainerId: 'T2', quantity: 31 }), /Insufficient/);
     await assertInventoryError(service.transfer({ ...transfer, id: 'missing', destinationContainerId: 'unknown' }), 'UNKNOWN_CONTAINER', { containerId: 'unknown' });
+    await service.declare({ containerId: 'BENCH', runId: 'S3' });
     await assert.rejects(() => service.move({ ...op, id: 'cycle', containerId: 'BENCH', destinationContainerId: 'T2' }), /cycle/);
     await service.move({ ...op, id: 'M', containerId: 'T2', destinationContainerId: 'I2' });
     await service.consume({ ...op, ...source, id: 'C', sourceContainerId: 'T2', quantity: 5 });
     assert.deepEqual(await service.location('T2'), ['I2','T2']);
     assert.deepEqual((await service.stock('X')).map(row => row.usable), [70,25]);
-    const event = await db.client.inventoryEvent.findUniqueOrThrow({ where: { id: 'C' }, select: { step: { select: { experimentId: true } } } });
+    const event = await db.client.inventoryEvent.findUniqueOrThrow({ where: { id: 'C' }, select: { stepId: true, step: { select: { experimentId: true } } } });
+    assert.equal(event.stepId, 'S3');
     assert.equal(event.step?.experimentId, 'X8');
     assert.equal(await db.client.inventoryEvent.count({ where: { id: { in: ['bad','missing','cycle'] } } }), 0);
     await db.client.lot.update({ where: { id: 'L42' }, data: { expiresAt: '2000-01-01' } });
@@ -70,18 +72,30 @@ test('unknown lot, container and step references fail with structured errors', a
       'UNKNOWN_CONTAINER', { containerId: 'missing-tube' },
     );
     await assertInventoryError(
-      service.consume({ ...op, id: 'u4', lotId: 'L42', sourceContainerId: 'T1', quantity: 1, step: 'missing-step' }),
+      service.declare({ containerId: 'T1', runId: 'missing-step' }),
       'UNKNOWN_STEP', { stepId: 'missing-step' },
     );
     await assertInventoryError(
-      service.move({ ...op, id: 'u5', containerId: 'missing-tube', destinationContainerId: 'T1' }),
+      service.declare({ containerId: 'missing-tube', runId: 'S3' }),
       'UNKNOWN_CONTAINER', { containerId: 'missing-tube' },
     );
     await assertInventoryError(
-      service.move({ ...op, id: 'u6', containerId: 'T1', destinationContainerId: 'missing-box' }),
+      service.consume({ ...op, id: 'u4', lotId: 'L42', sourceContainerId: 'BENCH', quantity: 1 }),
+      'UNDECLARED_CONTAINER', { containerId: 'BENCH' },
+    );
+    await assertInventoryError(
+      service.transfer({ ...op, id: 'u5', lotId: 'L42', sourceContainerId: 'I2', destinationContainerId: 'T2', quantity: 1 }),
+      'UNDECLARED_CONTAINER', { containerId: 'I2' },
+    );
+    await assertInventoryError(
+      service.move({ ...op, id: 'u6', containerId: 'missing-tube', destinationContainerId: 'T1' }),
+      'UNKNOWN_CONTAINER', { containerId: 'missing-tube' },
+    );
+    await assertInventoryError(
+      service.move({ ...op, id: 'u7', containerId: 'T1', destinationContainerId: 'missing-box' }),
       'UNKNOWN_CONTAINER', { containerId: 'missing-box' },
     );
-    await assert.rejects(() => service.move({ ...op, id: 'u7', containerId: 'T2', destinationContainerId: 'T2' }), { name: 'ZodError' });
+    await assert.rejects(() => service.move({ ...op, id: 'u8', containerId: 'T2', destinationContainerId: 'T2' }), { name: 'ZodError' });
     await assertInventoryError(service.location('missing-tube'), 'UNKNOWN_CONTAINER', { containerId: 'missing-tube' });
     assert.equal(await db.client.inventoryEvent.count(), original);
   } finally { await db.close(); }
@@ -134,5 +148,138 @@ test('stock rows expose camelCase fields with the containment path', async () =>
       { lotId: 'L42', containerId: 'T1', onHand: 70, usable: 70, unit: 'µL', locationPath: ['BENCH', 'T1'] },
       { lotId: 'L42', containerId: 'T2', onHand: 30, usable: 30, unit: 'µL', locationPath: ['BENCH', 'T2'] },
     ]);
+  } finally { await db.close(); }
+});
+
+test('declarations scope containers to one experiment and free them on finish', async () => {
+  const db = openDatabase(':memory:');
+  try {
+    initializeExample(db);
+    const service = new InventoryService(db);
+    const op = { actor: 'Sam' };
+    assert.deepEqual(await service.createExperiment({ experimentId: 'X9', name: 'Competing' }), { experimentId: 'X9', name: 'Competing', status: 'planned' });
+    await assertInventoryError(service.createExperiment({ experimentId: 'X9', name: 'Again' }), 'DUPLICATE_EXPERIMENT_ID', { experimentId: 'X9' });
+    await assertInventoryError(service.startRun({ runId: 'SZ', experimentId: 'missing', name: 'Nowhere' }), 'UNKNOWN_EXPERIMENT', { experimentId: 'missing' });
+    await assertInventoryError(service.startRun({ runId: 'SZ', experimentId: 'X9', name: 'Too early' }), 'EXPERIMENT_NOT_RUNNING', { experimentId: 'X9' });
+    assert.deepEqual(await service.changeStatus({ experimentId: 'X9', status: 'running' }), { experimentId: 'X9', status: 'running' });
+    assert.deepEqual(
+      await service.startRun({ runId: 'S9', experimentId: 'X9', name: 'Competing step' }),
+      { runId: 'S9', experimentId: 'X9', name: 'Competing step', startedAt: (await service.experimentRuns('X9')).runs[0].startedAt },
+    );
+    await assertInventoryError(service.startRun({ runId: 'S9', experimentId: 'X9', name: 'Again' }), 'DUPLICATE_RUN_ID', { runId: 'S9' });
+
+    // The seed declared T1 and T2 for S3 of X8; another experiment cannot take them over.
+    await assertInventoryError(service.declare({ containerId: 'T2', runId: 'S9' }), 'CONTAINER_IN_USE', { containerId: 'T2', experimentId: 'X8' });
+
+    // Parallel runs of the same experiment may share a vessel, and re-declaring is idempotent.
+    await service.startRun({ runId: 'S3b', experimentId: 'X8', name: 'Parallel' });
+    assert.deepEqual(await service.declare({ containerId: 'T1', runId: 'S3b' }), { containerId: 'T1', runId: 'S3b', experimentId: 'X8' });
+    assert.deepEqual(await service.declare({ containerId: 'T1', runId: 'S3b' }), { containerId: 'T1', runId: 'S3b', experimentId: 'X8' });
+
+    // An action spanning two experiments is rejected.
+    await db.client.container.create({ data: { id: 'T3', kind: 'tube', label: 'Tube 3' } });
+    await service.declare({ containerId: 'T3', runId: 'S9' });
+    await assertInventoryError(
+      service.transfer({ ...op, id: 'x1', lotId: 'L42', sourceContainerId: 'T3', destinationContainerId: 'T1', quantity: 1 }),
+      'CONTAINER_CONTEXT_CONFLICT', { containerIds: ['T1', 'T3'], experiments: ['X8', 'X9'] },
+    );
+
+    // Finishing the X8 runs releases T1 and T2 for the other experiment.
+    await service.finish({ runId: 'S3' });
+    await service.finish({ runId: 'S3b' });
+    assert.deepEqual(await service.declare({ containerId: 'T2', runId: 'S9' }), { containerId: 'T2', runId: 'S9', experimentId: 'X9' });
+
+    await assertInventoryError(service.declare({ containerId: 'T3', runId: 'S3' }), 'RUN_FINISHED', { runId: 'S3' });
+    await assertInventoryError(service.finish({ runId: 'missing-step' }), 'UNKNOWN_STEP', { stepId: 'missing-step' });
+    const finished = await service.finish({ runId: 'S9' });
+    assert.deepEqual(await service.finish({ runId: 'S9' }), finished);
+  } finally { await db.close(); }
+});
+
+test('actions attach to the declared run of their primary vessel', async () => {
+  const db = openDatabase(':memory:');
+  try {
+    initializeExample(db);
+    const service = new InventoryService(db);
+    await service.startRun({ runId: 'S3b', experimentId: 'X8', name: 'Parallel' });
+    await service.declare({ containerId: 'T1', runId: 'S3b' });
+
+    await service.transfer({ id: 't1', actor: 'Sam', lotId: 'L42', sourceContainerId: 'T1', destinationContainerId: 'T2', quantity: 10 });
+    await service.consume({ id: 'c1', actor: 'Sam', lotId: 'L42', sourceContainerId: 'T1', quantity: 5 });
+    await service.move({ id: 'm1', actor: 'Sam', containerId: 'T2', destinationContainerId: 'I2' });
+
+    const events = await db.client.inventoryEvent.findMany({ where: { id: { in: ['t1', 'c1', 'm1'] } }, select: { id: true, stepId: true } });
+    const stepByEvent = new Map(events.map(event => [event.id, event.stepId]));
+    // Transfer attaches to the destination vessel's run; T2 is declared for S3 only.
+    assert.equal(stepByEvent.get('t1'), 'S3');
+    // T1 is declared for S3 and S3b; the earliest-started active run wins, ties by ID.
+    assert.equal(stepByEvent.get('c1'), 'S3');
+    // A move attaches to the moved container's run.
+    assert.equal(stepByEvent.get('m1'), 'S3');
+  } finally { await db.close(); }
+});
+
+test('runs reports step runs with their vessels and events', async () => {
+  const db = openDatabase(':memory:');
+  try {
+    initializeExample(db);
+    const service = new InventoryService(db);
+    await service.transfer({ id: 'E2', actor: 'Sam', lotId: 'L42', sourceContainerId: 'T1', destinationContainerId: 'T2', quantity: 30 });
+    const report = await service.experimentRuns('X8');
+    assert.equal(report.experimentId, 'X8');
+    assert.equal(report.name, 'Measurement');
+    assert.equal(report.status, 'running');
+    assert.equal(report.runs.length, 1);
+    assert.equal(report.runs[0].id, 'S3');
+    assert.equal(report.runs[0].name, 'Measurement');
+    assert.equal(report.runs[0].finishedAt, null);
+    assert.deepEqual(report.runs[0].containers, ['T1', 'T2']);
+    assert.deepEqual(report.runs[0].events, ['E2']);
+    await assertInventoryError(service.experimentRuns('missing'), 'UNKNOWN_EXPERIMENT', { experimentId: 'missing' });
+  } finally { await db.close(); }
+});
+
+test('experiment lifecycle: statuses gate the flow and release vessels', async () => {
+  const db = openDatabase(':memory:');
+  try {
+    initializeExample(db);
+    const service = new InventoryService(db);
+    await db.client.container.create({ data: { id: 'T3', kind: 'tube', label: 'Tube 3' } });
+
+    // Planned: runs cannot start, and planned cannot jump to finished.
+    assert.deepEqual(await service.createExperiment({ experimentId: 'XL', name: 'Lifecycle' }), { experimentId: 'XL', name: 'Lifecycle', status: 'planned' });
+    await assertInventoryError(service.startRun({ runId: 'SL', experimentId: 'XL', name: 'Work' }), 'EXPERIMENT_NOT_RUNNING', { experimentId: 'XL' });
+    await assertInventoryError(service.changeStatus({ experimentId: 'XL', status: 'finished' }), 'STATUS_CONFLICT', { experimentId: 'XL', from: 'planned', to: 'finished' });
+    await assertInventoryError(service.changeStatus({ experimentId: 'missing', status: 'running' }), 'UNKNOWN_EXPERIMENT', { experimentId: 'missing' });
+
+    // Running: start a run, declare the vessel for the experiment, act on it.
+    await service.changeStatus({ experimentId: 'XL', status: 'running' });
+    await service.startRun({ runId: 'SL', experimentId: 'XL', name: 'Work' });
+    assert.deepEqual(await service.declare({ containerId: 'T3', experimentId: 'XL' }), { containerId: 'T3', runId: 'SL', experimentId: 'XL' });
+    await service.move({ id: 'L1', actor: 'Sam', containerId: 'T3', destinationContainerId: 'I2' });
+
+    // A running experiment without active runs has nothing to declare into.
+    await service.createExperiment({ experimentId: 'XN', name: 'No runs' });
+    await service.changeStatus({ experimentId: 'XN', status: 'running' });
+    await assertInventoryError(service.declare({ containerId: 'T3', experimentId: 'XN' }), 'NO_ACTIVE_RUN', { experimentId: 'XN' });
+    await service.changeStatus({ experimentId: 'XN', status: 'finished' });
+    await assertInventoryError(service.declare({ containerId: 'T3', experimentId: 'XN' }), 'EXPERIMENT_NOT_RUNNING', { experimentId: 'XN' });
+
+    // Finished: every active run closes and the vessel is released.
+    await service.changeStatus({ experimentId: 'XL', status: 'finished' });
+    const closed = await service.experimentRuns('XL');
+    assert.equal(closed.status, 'finished');
+    assert.notEqual(closed.runs[0].finishedAt, null);
+    await assertInventoryError(service.move({ id: 'L2', actor: 'Sam', containerId: 'T3', destinationContainerId: 'BENCH' }), 'UNDECLARED_CONTAINER', { containerId: 'T3' });
+
+    // Reopened: a fresh run claims the vessel again.
+    await service.changeStatus({ experimentId: 'XL', status: 'running' });
+    await service.startRun({ runId: 'SL2', experimentId: 'XL', name: 'More work' });
+    await service.declare({ containerId: 'T3', experimentId: 'XL' });
+    await service.move({ id: 'L2', actor: 'Sam', containerId: 'T3', destinationContainerId: 'BENCH' });
+
+    // Aborted is terminal.
+    await service.changeStatus({ experimentId: 'XL', status: 'aborted' });
+    await assertInventoryError(service.changeStatus({ experimentId: 'XL', status: 'running' }), 'STATUS_CONFLICT', { experimentId: 'XL', from: 'aborted', to: 'running' });
   } finally { await db.close(); }
 });

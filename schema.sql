@@ -55,9 +55,12 @@ CREATE TABLE certificate (
 );
 
 -- One row per actual experiment and one row per executed step attempt.
+-- planned -> running -> finished/aborted; finished may reopen as running, aborted is terminal.
 CREATE TABLE experiment (
     id text PRIMARY KEY,
-    name text NOT NULL
+    name text NOT NULL,
+    status text NOT NULL DEFAULT 'planned'
+        CHECK (status IN ('planned','running','finished','aborted'))
 );
 
 CREATE TABLE step_run (

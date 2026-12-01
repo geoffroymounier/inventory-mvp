@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { action, identifier, quantity } from './schemas.ts';
+import { action, identifier, name, quantity, targetStatus } from './schemas.ts';
 
 const withdrawal = action.extend({
   lot: identifier,
@@ -8,11 +8,18 @@ const withdrawal = action.extend({
 });
 
 export const commandSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('experiment'), id: identifier, name }).describe('Create an experiment; it starts as planned.'),
+  z.object({ kind: z.literal('run'), id: identifier, experiment: identifier, name }).describe('Start a step run in a running experiment; declare vessels for it before acting on them.'),
+  z.object({ kind: z.literal('status'), experiment: identifier, status: targetStatus }).describe('Change experiment status. Finishing or aborting closes every active run and releases its vessels; a finished experiment can be reopened as running.'),
   withdrawal.extend({ kind: z.literal('transfer'), destination: identifier }).describe('Transfer material between distinct containers; quantity uses the material stock unit.'),
   withdrawal.extend({ kind: z.literal('consume') }).describe('Record material used up from a container.'),
   action.extend({ kind: z.literal('move'), container: identifier, destination: identifier }).describe('Relocate the whole container, carrying its contents with it.'),
+  z.object({ kind: z.literal('declare'), container: identifier, run: identifier.optional(), experiment: identifier.optional() }).describe('Declare a vessel for a step run, or for an experiment (its earliest active run); actions touching it infer that experiment.'),
+  z.object({ kind: z.literal('finish'), run: identifier }).describe('Finish a step run, releasing its declared vessels for other experiments.'),
 ]).refine(command => command.kind !== 'transfer' || command.source !== command.destination, {
   message: 'Choose distinct source and destination containers',
+}).refine(command => command.kind !== 'declare' || ((command.run !== undefined) !== (command.experiment !== undefined)), {
+  message: 'Declare takes exactly one of run or experiment',
 });
 
 type Command = z.infer<typeof commandSchema>;
@@ -21,13 +28,19 @@ export function describeCommands() {
   return {
     stock: { usage: 'stock DB MATERIAL', description: 'On-hand and usable amounts by position. Usable accounts for QC and lot expiry. Reservations belong to the planner.' },
     location: { usage: 'location DB CONTAINER', description: 'Current containment path, root first.' },
+    runs: { usage: 'runs DB EXPERIMENT', description: 'Status, step runs, declared vessels and linked events of an experiment.' },
     execute: {
       usage: 'execute DB (read one JSON object from stdin)',
       inputSchema: z.toJSONSchema(commandSchema, { io: 'input' }),
       examples: [
-        { kind: 'move', id: 'E3', actor: 'Sam', container: 'T2', destination: 'I2' },
+        { kind: 'experiment', id: 'X9', name: 'Follow-up assay' },
+        { kind: 'status', experiment: 'X9', status: 'running' },
+        { kind: 'run', id: 'S9', experiment: 'X9', name: 'Assay' },
+        { kind: 'declare', container: 'T2', experiment: 'X9' },
         { kind: 'transfer', id: 'E2', actor: 'Sam', lot: 'L42', source: 'T1', destination: 'T2', quantity: 30 },
-        { kind: 'consume', id: 'E4', actor: 'Sam', lot: 'L42', source: 'T2', quantity: 5, step: 'S3' },
+        { kind: 'move', id: 'E3', actor: 'Sam', container: 'T2', destination: 'I2' },
+        { kind: 'consume', id: 'E4', actor: 'Sam', lot: 'L42', source: 'T2', quantity: 5 },
+        { kind: 'status', experiment: 'X9', status: 'finished' },
       ] satisfies Command[],
     },
   };

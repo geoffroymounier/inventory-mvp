@@ -14,8 +14,8 @@ if (cmd === 'describe' && args.length === 0) {
 }
 const commands = new Map(Object.entries({
   describe: '', execute: 'DB', demo: '', init: 'DB', stock: 'DB MATERIAL', location: 'DB CONTAINER',
-  transfer: 'DB OP ACTOR LOT FROM TO QTY [STEP]', consume: 'DB OP ACTOR LOT FROM QTY [STEP]',
-  move: 'DB OP ACTOR CONTAINER DEST [STEP]'
+  runs: 'DB EXPERIMENT', transfer: 'DB OP ACTOR LOT FROM TO QTY', consume: 'DB OP ACTOR LOT FROM QTY',
+  move: 'DB OP ACTOR CONTAINER DEST'
 }));
 const spec = commands.get(cmd);
 const fields = spec ? spec.split(' ') : [];
@@ -31,30 +31,45 @@ try {
   if (cmd === 'init') printJson({ initialized: true });
   if (cmd === 'execute') {
     const command = commandSchema.parse(JSON.parse(readFileSync(0, 'utf8')));
-    const { id, actor, step } = command;
+    const { id, actor } = command;
     switch (command.kind) {
       case 'transfer':
         printJson(await service.transfer({
-          id, actor, step, lotId: command.lot, sourceContainerId: command.source,
+          id, actor, lotId: command.lot, sourceContainerId: command.source,
           destinationContainerId: command.destination, quantity: command.quantity,
         }));
         break;
       case 'consume':
         printJson(await service.consume({
-          id, actor, step, lotId: command.lot, sourceContainerId: command.source, quantity: command.quantity,
+          id, actor, lotId: command.lot, sourceContainerId: command.source, quantity: command.quantity,
         }));
         break;
       case 'move':
         printJson(await service.move({
-          id, actor, step, containerId: command.container, destinationContainerId: command.destination,
+          id, actor, containerId: command.container, destinationContainerId: command.destination,
         }));
+        break;
+      case 'declare':
+        printJson(await service.declare({ containerId: command.container, runId: command.run, experimentId: command.experiment }));
+        break;
+      case 'finish':
+        printJson(await service.finish({ runId: command.run }));
+        break;
+      case 'experiment':
+        printJson(await service.createExperiment({ experimentId: command.id, name: command.name }));
+        break;
+      case 'run':
+        printJson(await service.startRun({ runId: command.id, experimentId: command.experiment, name: command.name }));
+        break;
+      case 'status':
+        printJson(await service.changeStatus({ experimentId: command.experiment, status: command.status }));
         break;
     }
   }
   if (cmd === 'demo') {
     await service.transfer({ id: 'E2', actor: 'Sam', lotId: 'L42', sourceContainerId: 'T1', destinationContainerId: 'T2', quantity: 30 });
-    await service.move({ id: 'E3', actor: 'Sam', step: 'S3', containerId: 'T2', destinationContainerId: 'I2' });
-    await service.consume({ id: 'E4', actor: 'Sam', step: 'S3', lotId: 'L42', sourceContainerId: 'T2', quantity: 5 });
+    await service.move({ id: 'E3', actor: 'Sam', containerId: 'T2', destinationContainerId: 'I2' });
+    await service.consume({ id: 'E4', actor: 'Sam', lotId: 'L42', sourceContainerId: 'T2', quantity: 5 });
     printJson(await service.stockReport('X'));
   }
   if (cmd === 'stock') {
@@ -64,19 +79,22 @@ try {
     const locationPath = await service.location(args[1]);
     printJson({ containerId: args[1], locationPath });
   }
+  if (cmd === 'runs') {
+    printJson(await service.experimentRuns(args[1]));
+  }
   if (cmd === 'transfer') {
-    const [, id, actor, lot, source, destination, quantity, step] = args;
-    const result = await service.transfer({ id, actor, lotId: lot, sourceContainerId: source, destinationContainerId: destination, quantity: Number(quantity), step });
+    const [, id, actor, lot, source, destination, quantity] = args;
+    const result = await service.transfer({ id, actor, lotId: lot, sourceContainerId: source, destinationContainerId: destination, quantity: Number(quantity) });
     printJson(result);
   }
   if (cmd === 'consume') {
-    const [, id, actor, lot, source, quantity, step] = args;
-    const result = await service.consume({ id, actor, lotId: lot, sourceContainerId: source, quantity: Number(quantity), step });
+    const [, id, actor, lot, source, quantity] = args;
+    const result = await service.consume({ id, actor, lotId: lot, sourceContainerId: source, quantity: Number(quantity) });
     printJson(result);
   }
   if (cmd === 'move') {
-    const [, id, actor, container, destination, step] = args;
-    const result = await service.move({ id, actor, containerId: container, destinationContainerId: destination, step });
+    const [, id, actor, container, destination] = args;
+    const result = await service.move({ id, actor, containerId: container, destinationContainerId: destination });
     printJson(result);
   }
 } catch (error) {

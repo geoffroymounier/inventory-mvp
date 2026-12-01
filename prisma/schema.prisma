@@ -81,9 +81,10 @@ model Certificate {
 }
 
 model Experiment {
-  id   String    @id
-  name String
-  runs StepRun[]
+  id     String  @id
+  name   String
+  status String  @default("planned")
+  runs   StepRun[]
 
   @@map("experiment")
 }

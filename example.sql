@@ -5,9 +5,9 @@ INSERT INTO supplier VALUES ('SUP','Example supplier');
 INSERT INTO receipt(id,supplier_id,delivery_ref,received_at) VALUES ('R1','SUP','DEL1',CURRENT_TIMESTAMP);
 INSERT INTO lot(id,material_id,origin,supplier_id,supplier_lot_ref) VALUES ('L42','X','purchased','SUP','batch-42');
 INSERT INTO certificate VALUES ('C1','L42','example-certificate-42');
-INSERT INTO experiment VALUES ('X8','Measurement');
+INSERT INTO experiment VALUES ('X8','Measurement','running');
 INSERT INTO step_run(id,experiment_id,step_name,started_at) VALUES ('S3','X8','Measurement',CURRENT_TIMESTAMP);
-INSERT INTO step_run_container VALUES ('S3','T2');
+INSERT INTO step_run_container VALUES ('S3','T1'),('S3','T2');
 INSERT INTO inventory_event(id,kind,actor_id,occurred_at,event_order,moved_container_id,to_parent_id)
  VALUES ('P1','place','demo',CURRENT_TIMESTAMP,1,'T1','BENCH'),('P2','place','demo',CURRENT_TIMESTAMP,2,'T2','BENCH');
 INSERT INTO inventory_event(id,kind,receipt_id,actor_id,occurred_at,event_order)
