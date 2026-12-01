@@ -59,7 +59,7 @@ try {
         printJson(await service.createExperiment({ experimentId: command.id, name: command.name }));
         break;
       case 'run':
-        printJson(await service.startRun({ runId: command.id, experimentId: command.experiment, name: command.name }));
+        printJson(await service.startRun({ runId: command.id, experimentId: command.experiment, name: command.name, dependsOn: command.dependsOn }));
         break;
       case 'status':
         printJson(await service.changeStatus({ experimentId: command.experiment, status: command.status }));
@@ -80,7 +80,7 @@ try {
     printJson({ containerId: args[1], locationPath });
   }
   if (cmd === 'runs') {
-    printJson(await service.experimentRuns(args[1]));
+    printJson(await service.getSteps(args[1]));
   }
   if (cmd === 'transfer') {
     const [, id, actor, lot, source, destination, quantity] = args;

@@ -5,9 +5,9 @@ import type { Action, Consumption, Move, Transfer } from './schemas.ts';
 
 type Transaction = Prisma.TransactionClient;
 
-// Write side: each method records one physical action as an event plus its stock entries.
-// Actions are experiment-scoped: every vessel they touch must be declared for an active
-// step run, and the event attaches to the primary vessel's declared run.
+// Inventory write side: each method records one physical action as an event plus its stock
+// entries. Actions are experiment-scoped: every vessel they touch must be declared for an
+// active step run, and the event attaches to the primary vessel's declared run.
 export class InventoryOperations {
   private db: Database['client'];
   constructor(database: Database) { this.db = database.client; }

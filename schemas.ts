@@ -29,7 +29,7 @@ export const declaration = z.object({
 export const runFinish = z.object({ runId: identifier });
 export const name = z.string().regex(/\S/, 'Expected a non-empty name');
 export const experimentCreate = z.object({ experimentId: identifier, name });
-export const runStart = z.object({ runId: identifier, experimentId: identifier, name });
+export const runStart = z.object({ runId: identifier, experimentId: identifier, name, dependsOn: z.array(identifier).optional() });
 export const targetStatus = z.enum(['running', 'finished', 'aborted']);
 export const statusChange = z.object({ experimentId: identifier, status: targetStatus });
 

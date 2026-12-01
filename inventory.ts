@@ -5,7 +5,9 @@ import { InventoryReports } from './reports.ts';
 import type { Consumption, Declaration, ExperimentCreate, Move, RunFinish, RunStart, StatusChange, Transfer } from './schemas.ts';
 export { openDatabase, initializeExample, InventoryError } from './database.ts';
 
-// Facade composing the write, read and experiment sides; the public interface is unchanged.
+// Facade over three domain sides, split by aggregate rather than by read/write: operations
+// record stock actions, reports answer inventory state questions, and experiments own the
+// experiment aggregate (lifecycle, runs, declarations and its own queries).
 export class InventoryService {
   private operations: InventoryOperations;
   private reports: InventoryReports;
@@ -25,7 +27,7 @@ export class InventoryService {
   changeStatus(input: StatusChange) { return this.experiments.changeStatus(input); }
   declare(input: Declaration) { return this.experiments.declare(input); }
   finish(input: RunFinish) { return this.experiments.finish(input); }
-  experimentRuns(experimentId: string) { return this.experiments.getSteps(experimentId); }
+  getSteps(experimentId: string) { return this.experiments.getSteps(experimentId); }
 
   location(container: string) { return this.reports.location(container); }
   stock(materialId: string) { return this.reports.stock(materialId); }

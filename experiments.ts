@@ -4,7 +4,8 @@ import type { Declaration, ExperimentCreate, RunFinish, RunStart, StatusChange }
 
 // Experiment bookkeeping: experiments and their runs are created here, statuses gate the
 // lifecycle, vessels are declared for runs or experiments, actions infer their
-// experiment from those declarations, and finishing releases the vessels.
+// experiment from those declarations, and finishing releases the vessels. The aggregate
+// answers its own queries: getSteps reports an experiment's runs, vessels and events.
 export class Experiments {
   private db: Database['client'];
   constructor(database: Database) { this.db = database.client; }
@@ -21,18 +22,34 @@ export class Experiments {
     });
   }
 
-  // Open a new step run on a running experiment.
+  // Open a new step run on a running experiment, once its required runs are finished.
   async startRun(input: RunStart) {
     const request = runStart.parse(input);
-    const { runId, experimentId, name } = request;
+    const { runId, experimentId, name, dependsOn } = request;
     return this.db.$transaction(async tx => {
       const experiment = await tx.experiment.findUnique({ where: { id: experimentId }, select: { status: true } });
       if (!experiment) throw new InventoryError('UNKNOWN_EXPERIMENT', 'Unknown experiment', { experimentId });
       if (experiment.status !== 'running') throw new InventoryError('EXPERIMENT_NOT_RUNNING', 'Experiment is not running', { experimentId });
       const existing = await tx.stepRun.findUnique({ where: { id: runId }, select: { id: true } });
       if (existing) throw new InventoryError('DUPLICATE_RUN_ID', 'Step run ID already recorded', { runId });
+      const requiredIds = [...new Set(dependsOn ?? [])];
+      if (requiredIds.length > 0) {
+        const required = await tx.stepRun.findMany({
+          where: { id: { in: requiredIds }, experimentId },
+          select: { id: true, finishedAt: true },
+        });
+        const known = new Set(required.map(row => row.id));
+        const missing = requiredIds.find(id => !known.has(id));
+        if (missing !== undefined) throw new InventoryError('UNKNOWN_STEP', 'Unknown step run dependency', { stepId: missing, runId });
+        const unfinished = required.filter(row => row.finishedAt === null).map(row => row.id).sort();
+        if (unfinished.length > 0) throw new InventoryError('DEPENDENCY_NOT_FINISHED', 'Step run requires runs that are not finished', { runId, dependsOn: unfinished });
+      }
       const startedAt = utcTimestamp();
       await tx.stepRun.create({ data: { id: runId, experimentId, name, startedAt } });
+      if (requiredIds.length > 0) {
+        // Cycles cannot form here: edges are added only for a brand-new run, which nothing depends on yet.
+        await tx.stepRunDependency.createMany({ data: requiredIds.map(requiredId => ({ runId, requiredId })) });
+      }
       return { runId, experimentId, name, startedAt };
     });
   }
@@ -134,12 +151,14 @@ export class Experiments {
         include: {
           containers: { select: { containerId: true } },
           events: { select: { id: true } },
+          dependencies: { select: { requiredId: true } },
         },
       });
       return {
         experimentId, name: experiment.name, status: experiment.status,
         runs: runs.map(run => ({
           id: run.id, name: run.name, startedAt: run.startedAt, finishedAt: run.finishedAt,
+          dependsOn: run.dependencies.map(row => row.requiredId).sort(),
           containers: run.containers.map(row => row.containerId).sort(),
           events: run.events.map(row => row.id).sort(),
         })),

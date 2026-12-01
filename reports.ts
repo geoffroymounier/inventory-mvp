@@ -1,6 +1,8 @@
 import { InventoryError, type Database, locationPath, readAncestry, utcTimestamp } from './database.ts';
 
-// Read side: current location and stock, with usability from QC and lot expiry.
+// Inventory read side: current location and stock, with usability from QC and lot expiry.
+// Questions about the experiment aggregate (its runs and declarations) belong to
+// experiments.ts; this class knows materials, lots and containers only.
 export class InventoryReports {
   private db: Database['client'];
   constructor(database: Database) { this.db = database.client; }

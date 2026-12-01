@@ -164,7 +164,7 @@ test('declarations scope containers to one experiment and free them on finish', 
     assert.deepEqual(await service.changeStatus({ experimentId: 'X9', status: 'running' }), { experimentId: 'X9', status: 'running' });
     assert.deepEqual(
       await service.startRun({ runId: 'S9', experimentId: 'X9', name: 'Competing step' }),
-      { runId: 'S9', experimentId: 'X9', name: 'Competing step', startedAt: (await service.experimentRuns('X9')).runs[0].startedAt },
+      { runId: 'S9', experimentId: 'X9', name: 'Competing step', startedAt: (await service.getSteps('X9')).runs[0].startedAt },
     );
     await assertInventoryError(service.startRun({ runId: 'S9', experimentId: 'X9', name: 'Again' }), 'DUPLICATE_RUN_ID', { runId: 'S9' });
 
@@ -225,7 +225,7 @@ test('runs reports step runs with their vessels and events', async () => {
     initializeExample(db);
     const service = new InventoryService(db);
     await service.transfer({ id: 'E2', actor: 'Sam', lotId: 'L42', sourceContainerId: 'T1', destinationContainerId: 'T2', quantity: 30 });
-    const report = await service.experimentRuns('X8');
+    const report = await service.getSteps('X8');
     assert.equal(report.experimentId, 'X8');
     assert.equal(report.name, 'Measurement');
     assert.equal(report.status, 'running');
@@ -235,7 +235,7 @@ test('runs reports step runs with their vessels and events', async () => {
     assert.equal(report.runs[0].finishedAt, null);
     assert.deepEqual(report.runs[0].containers, ['T1', 'T2']);
     assert.deepEqual(report.runs[0].events, ['E2']);
-    await assertInventoryError(service.experimentRuns('missing'), 'UNKNOWN_EXPERIMENT', { experimentId: 'missing' });
+    await assertInventoryError(service.getSteps('missing'), 'UNKNOWN_EXPERIMENT', { experimentId: 'missing' });
   } finally { await db.close(); }
 });
 
@@ -267,7 +267,7 @@ test('experiment lifecycle: statuses gate the flow and release vessels', async (
 
     // Finished: every active run closes and the vessel is released.
     await service.changeStatus({ experimentId: 'XL', status: 'finished' });
-    const closed = await service.experimentRuns('XL');
+    const closed = await service.getSteps('XL');
     assert.equal(closed.status, 'finished');
     assert.notEqual(closed.runs[0].finishedAt, null);
     await assertInventoryError(service.move({ id: 'L2', actor: 'Sam', containerId: 'T3', destinationContainerId: 'BENCH' }), 'UNDECLARED_CONTAINER', { containerId: 'T3' });
@@ -281,5 +281,50 @@ test('experiment lifecycle: statuses gate the flow and release vessels', async (
     // Aborted is terminal.
     await service.changeStatus({ experimentId: 'XL', status: 'aborted' });
     await assertInventoryError(service.changeStatus({ experimentId: 'XL', status: 'running' }), 'STATUS_CONFLICT', { experimentId: 'XL', from: 'aborted', to: 'running' });
+  } finally { await db.close(); }
+});
+
+test('run dependencies order the step runs of an experiment', async () => {
+  const db = openDatabase(':memory:');
+  try {
+    initializeExample(db);
+    const service = new InventoryService(db);
+    await service.createExperiment({ experimentId: 'XD', name: 'Dependencies' });
+    await service.changeStatus({ experimentId: 'XD', status: 'running' });
+    await service.startRun({ runId: 'D1', experimentId: 'XD', name: 'First' });
+
+    // A dependent run cannot start while its requirement is active.
+    await assertInventoryError(
+      service.startRun({ runId: 'D2', experimentId: 'XD', name: 'Second', dependsOn: ['D1'] }),
+      'DEPENDENCY_NOT_FINISHED', { runId: 'D2', dependsOn: ['D1'] },
+    );
+    // Unknown runs and runs of another experiment are not valid requirements.
+    await assertInventoryError(
+      service.startRun({ runId: 'D2', experimentId: 'XD', name: 'Second', dependsOn: ['missing'] }),
+      'UNKNOWN_STEP', { stepId: 'missing', runId: 'D2' },
+    );
+    await assertInventoryError(
+      service.startRun({ runId: 'D2', experimentId: 'XD', name: 'Second', dependsOn: ['S3'] }),
+      'UNKNOWN_STEP', { stepId: 'S3', runId: 'D2' },
+    );
+    assert.equal(await db.client.stepRunDependency.count(), 0);
+
+    // Once the requirement is finished the dependent run starts, with duplicate entries collapsed.
+    await service.finish({ runId: 'D1' });
+    await service.startRun({ runId: 'D2', experimentId: 'XD', name: 'Second', dependsOn: ['D1', 'D1'] });
+    assert.equal(await db.client.stepRunDependency.count(), 1);
+
+    // A chain gates the same way, and getSteps reports each run's requirements.
+    await assertInventoryError(
+      service.startRun({ runId: 'D3', experimentId: 'XD', name: 'Third', dependsOn: ['D2'] }),
+      'DEPENDENCY_NOT_FINISHED', { runId: 'D3', dependsOn: ['D2'] },
+    );
+    await service.finish({ runId: 'D2' });
+    await service.startRun({ runId: 'D3', experimentId: 'XD', name: 'Third', dependsOn: ['D2'] });
+    const report = await service.getSteps('XD');
+    assert.deepEqual(report.runs.map(run => run.id), ['D1', 'D2', 'D3']);
+    assert.deepEqual(report.runs[0].dependsOn, []);
+    assert.deepEqual(report.runs[1].dependsOn, ['D1']);
+    assert.deepEqual(report.runs[2].dependsOn, ['D2']);
   } finally { await db.close(); }
 });

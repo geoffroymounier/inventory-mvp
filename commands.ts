@@ -9,7 +9,7 @@ const withdrawal = action.extend({
 
 export const commandSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('experiment'), id: identifier, name }).describe('Create an experiment; it starts as planned.'),
-  z.object({ kind: z.literal('run'), id: identifier, experiment: identifier, name }).describe('Start a step run in a running experiment; declare vessels for it before acting on them.'),
+  z.object({ kind: z.literal('run'), id: identifier, experiment: identifier, name, dependsOn: z.array(identifier).optional() }).describe('Start a step run in a running experiment; it cannot start until every run in dependsOn is finished.'),
   z.object({ kind: z.literal('status'), experiment: identifier, status: targetStatus }).describe('Change experiment status. Finishing or aborting closes every active run and releases its vessels; a finished experiment can be reopened as running.'),
   withdrawal.extend({ kind: z.literal('transfer'), destination: identifier }).describe('Transfer material between distinct containers; quantity uses the material stock unit.'),
   withdrawal.extend({ kind: z.literal('consume') }).describe('Record material used up from a container.'),
@@ -35,7 +35,7 @@ export function describeCommands() {
       examples: [
         { kind: 'experiment', id: 'X9', name: 'Follow-up assay' },
         { kind: 'status', experiment: 'X9', status: 'running' },
-        { kind: 'run', id: 'S9', experiment: 'X9', name: 'Assay' },
+        { kind: 'run', id: 'S9', experiment: 'X9', name: 'Assay', dependsOn: ['S8'] },
         { kind: 'declare', container: 'T2', experiment: 'X9' },
         { kind: 'transfer', id: 'E2', actor: 'Sam', lot: 'L42', source: 'T1', destination: 'T2', quantity: 30 },
         { kind: 'move', id: 'E3', actor: 'Sam', container: 'T2', destination: 'I2' },
