@@ -70,7 +70,7 @@ try {
 
 ## Data model
 
-- **Material, lot and QC decision** describe the item, the batch it came from, and its approval history.
+- **Material and lot** identify what is tracked, its stock unit, and the batch held in each vessel.
 - **Container** identifies a tube, well, plate, box or location. Placement and move events determine its parent. Following those parents gives the current path.
 - **Experiment, step run, run dependency and run container** identify an actual attempt, its prerequisites and the vessels it declares. A run can exist with zero inventory events, and parallel runs of one experiment may share a vessel.
 - **Inventory event** records an action, its actor and time. Its step run is inferred from the declarations of the vessels the action touches; the run of the primary vessel (transfer destination, consume source, moved container) is attached.
@@ -88,19 +88,19 @@ const usage = await db.client.stockEntry.findMany({
 });
 ```
 
-This returns E4, experiment X8, step S3, tube T2 and 5 µL.
+This returns E4, experiment X8, step S3, tube T2 and a stock delta of −5 µL.
 
 ## Scope and assumptions
 
-[InventoryService](inventory.ts) implements transfers, consumption, moves, and current stock and location queries. [The seed](example.sql) supplies an opening stock balance, lot QC, vessels and an experiment. Supplier receipts, certificates, disposal, and production of new lots are deferred. Finishing a run records its end time. A transfer preserves lot identity; a reaction yielding a new material would require a separate production workflow.
+The demo starts with an opening balance. The supported inventory writes are `transfer`, `move`, and `consume`. Finishing a step records its end time. Transfers preserve the lot ID. Supplier deliveries, certificates, production of new lots, and disposal are deferred.
 
-The service logs actions at the current UTC time and uses whole quantities in the material's stock unit. Use a smaller stock unit when finer precision is needed. A single SQLite write transaction serializes the ID, reference and balance checks with the event and its entries. The service rolls back a failed action in full.
+The `stock` report returns both `onHand` and `usable`. It calculates `usable` from lot expiry and the latest recorded quality decision. The demo seeds one passing decision for L42. Recording QC decisions through the CLI is outside this MVP. Storage-condition history, in-process holds, and reservations are also outside its scope.
 
-The stock report computes usable quantity from the latest lot QC decision and lot expiry. Storage-condition exposure, downstream QC propagation, in-process holds, and reservations are outside this demo. Write commands record physical actions on declared vessels and check on-hand quantity. Direct SQL writes bypass service checks. The demo assumes stock is held in valid vessels and that initialized container placements reflect the physical lab.
+Writes check on-hand quantity, use whole amounts in the material’s stock unit, and record the current UTC time. The event and its stock entries commit together in one SQLite transaction.
 
 ## JSON interface for an agent
 
-Run `node cli.ts describe` to discover the read commands and the Zod-generated JSON input schema and examples for writes. Run `node cli.ts demo` for a self-contained read-only demonstration. The report supports the answer “95 µL of X is usable: 70 in T1 on the bench and 25 in T2 inside I2.” Usability covers lot expiry and QC; reservations belong to planning.
+Run `node cli.ts describe` to discover the read commands and the Zod-generated JSON input schema and examples for writes. Run `node cli.ts demo` for a walkthrough in a disposable database. The report supports the answer “95 µL of X is usable: 70 in T1 on the bench and 25 in T2 inside I2.”
 
 On the seeded database, finish S3 to release its vessels before assigning them to a new experiment:
 
