@@ -32,58 +32,21 @@ model Material {
   @@map("material")
 }
 
-model Supplier {
-  id       String    @id
-  name     String
-  receipts Receipt[]
-  lots     Lot[]
-
-  @@map("supplier")
-}
-
-model Receipt {
-  id               String           @id
-  supplierId       String           @map("supplier_id")
-  supplier         Supplier         @relation(fields: [supplierId], references: [id])
-  deliveryRef      String           @map("delivery_ref")
-  purchaseOrderRef String?          @map("purchase_order_ref")
-  receivedAt       String           @map("received_at")
-  events           InventoryEvent[]
-
-  @@unique([supplierId, deliveryRef])
-  @@map("receipt")
-}
-
 model Lot {
-  id             String        @id
-  materialId     String        @map("material_id")
-  material       Material      @relation(fields: [materialId], references: [id])
-  origin         String
-  supplierId     String?       @map("supplier_id")
-  supplier       Supplier?     @relation(fields: [supplierId], references: [id])
-  supplierLotRef String?       @map("supplier_lot_ref")
-  expiresAt      String?       @map("expires_at")
-  entries        StockEntry[]
-  decisions      QcDecision[]
-  certificates   Certificate[]
+  id         String       @id
+  materialId String       @map("material_id")
+  material   Material     @relation(fields: [materialId], references: [id])
+  expiresAt  String?      @map("expires_at")
+  entries    StockEntry[]
+  decisions  QcDecision[]
 
-  @@unique([materialId, supplierId, supplierLotRef])
   @@map("lot")
 }
 
-model Certificate {
-  id          String @id
-  lotId       String @map("lot_id")
-  lot         Lot    @relation(fields: [lotId], references: [id])
-  documentRef String @map("document_ref")
-
-  @@map("certificate")
-}
-
 model Experiment {
-  id     String  @id
+  id     String    @id
   name   String
-  status String  @default("planned")
+  status String    @default("planned")
   runs   StepRun[]
 
   @@map("experiment")
@@ -128,20 +91,18 @@ model StepRunDependency {
 }
 
 model InventoryEvent {
-  id            String            @id
+  id            String       @id
   kind          String
-  stepId        String?           @map("step_run_id")
-  step          StepRun?          @relation(fields: [stepId], references: [id])
-  receiptId     String?           @map("receipt_id")
-  receipt       Receipt?          @relation(fields: [receiptId], references: [id])
-  actor         String            @map("actor_id")
-  occurredAt    String            @map("occurred_at")
-  recordedAt    String            @default(dbgenerated("CURRENT_TIMESTAMP")) @map("recorded_at")
-  order         BigInt            @unique @map("event_order")
-  containerId   String?           @map("moved_container_id")
-  container     Container?        @relation("object", fields: [containerId], references: [id])
-  destinationId String?           @map("to_parent_id")
-  destination   Container?        @relation("destination", fields: [destinationId], references: [id])
+  stepId        String?      @map("step_run_id")
+  step          StepRun?     @relation(fields: [stepId], references: [id])
+  actor         String       @map("actor_id")
+  occurredAt    String       @map("occurred_at")
+  recordedAt    String       @default(dbgenerated("CURRENT_TIMESTAMP")) @map("recorded_at")
+  order         BigInt       @unique @map("event_order")
+  containerId   String?      @map("moved_container_id")
+  container     Container?   @relation("object", fields: [containerId], references: [id])
+  destinationId String?      @map("to_parent_id")
+  destination   Container?   @relation("destination", fields: [destinationId], references: [id])
   entries       StockEntry[]
   decision      QcDecision?
 

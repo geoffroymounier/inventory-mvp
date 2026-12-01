@@ -7,7 +7,7 @@
   },
   "scripts": {
     "demo": "node cli.ts demo",
-    "test": "node --test inventory.test.ts"
+    "test": "node --test inventory.test.ts operations.test.ts experiments.test.ts"
   },
   "dependencies": {
     "@prisma/client": "^6.19.3",

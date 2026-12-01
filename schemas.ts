@@ -18,14 +18,10 @@ export const move = action.extend({ containerId: identifier, destinationContaine
   input => input.containerId !== input.destinationContainerId,
   { message: 'Choose distinct source and destination containers' },
 );
-export const declaration = z.object({
-  containerId: identifier,
-  runId: identifier.optional(),
-  experimentId: identifier.optional(),
-}).refine(
-  input => (input.runId !== undefined) !== (input.experimentId !== undefined),
-  { message: 'Pass exactly one of runId or experimentId' },
-);
+export const declaration = z.union([
+  z.strictObject({ containerId: identifier, runId: identifier }),
+  z.strictObject({ containerId: identifier, experimentId: identifier }),
+], { error: 'Pass exactly one of runId or experimentId' });
 export const runFinish = z.object({ runId: identifier });
 export const name = z.string().regex(/\S/, 'Expected a non-empty name');
 export const experimentCreate = z.object({ experimentId: identifier, name });

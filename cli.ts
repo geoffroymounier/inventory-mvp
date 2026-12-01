@@ -8,7 +8,7 @@ const argv = process.argv.slice(2);
 if (argv.at(-1) === '--json') argv.pop();
 const [cmd, ...args] = argv;
 const printJson = (data: unknown) => console.log(JSON.stringify(data));
-if (cmd === 'describe' && args.length === 0) {
+if ((!cmd || ['describe', '--help', '-h'].includes(cmd)) && args.length === 0) {
   printJson(describeCommands());
   process.exit(0);
 }
@@ -31,26 +31,33 @@ try {
   if (cmd === 'init') printJson({ initialized: true });
   if (cmd === 'execute') {
     const command = commandSchema.parse(JSON.parse(readFileSync(0, 'utf8')));
-    const { id, actor } = command;
     switch (command.kind) {
-      case 'transfer':
+      case 'transfer': {
+        const { id, actor } = command;
         printJson(await service.transfer({
           id, actor, lotId: command.lot, sourceContainerId: command.source,
           destinationContainerId: command.destination, quantity: command.quantity,
         }));
         break;
-      case 'consume':
+      }
+      case 'consume': {
+        const { id, actor } = command;
         printJson(await service.consume({
           id, actor, lotId: command.lot, sourceContainerId: command.source, quantity: command.quantity,
         }));
         break;
-      case 'move':
+      }
+      case 'move': {
+        const { id, actor } = command;
         printJson(await service.move({
           id, actor, containerId: command.container, destinationContainerId: command.destination,
         }));
         break;
+      }
       case 'declare':
-        printJson(await service.declare({ containerId: command.container, runId: command.run, experimentId: command.experiment }));
+        printJson(await service.declare(command.run !== undefined
+          ? { containerId: command.container, runId: command.run }
+          : { containerId: command.container, experimentId: command.experiment! }));
         break;
       case 'finish':
         printJson(await service.finish({ runId: command.run }));

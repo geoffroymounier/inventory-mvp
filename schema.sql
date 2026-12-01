@@ -1,5 +1,5 @@
 -- Adaptyv inventory | SQLite schema for the runnable MVP
--- IDs are application-issued text (barcodes and supplier references are separate).
+-- IDs are application-issued text.
 -- Use UTC timestamps. Quantities use the material's stock_unit throughout.
 BEGIN;
 
@@ -20,38 +20,11 @@ CREATE TABLE material (
     requires_qc boolean NOT NULL DEFAULT true
 );
 
-CREATE TABLE supplier (
-    id text PRIMARY KEY,
-    name text NOT NULL
-);
-
--- Tracks deliveries; purchase planning is external.
-CREATE TABLE receipt (
-    id text PRIMARY KEY,
-    supplier_id text NOT NULL REFERENCES supplier(id),
-    delivery_ref text NOT NULL,
-    purchase_order_ref text,
-    received_at TEXT NOT NULL,
-    UNIQUE (supplier_id, delivery_ref)
-);
-
--- Each derived lot gets a fresh ID. Its producing event identifies its inputs.
+-- A lot identifies the batch whose balance and QC are reported.
 CREATE TABLE lot (
     id text PRIMARY KEY,
     material_id text NOT NULL REFERENCES material(id),
-    origin text NOT NULL CHECK (origin IN ('purchased','derived')),
-    supplier_id text REFERENCES supplier(id),
-    supplier_lot_ref text,
-    expires_at TEXT,
-    CHECK ((origin = 'purchased' AND supplier_id IS NOT NULL)
-        OR (origin = 'derived' AND supplier_id IS NULL AND supplier_lot_ref IS NULL)),
-    UNIQUE (material_id, supplier_id, supplier_lot_ref)
-);
-
-CREATE TABLE certificate (
-    id text PRIMARY KEY,
-    lot_id text NOT NULL REFERENCES lot(id),
-    document_ref text NOT NULL
+    expires_at TEXT
 );
 
 -- One row per actual experiment and one row per executed step attempt.
@@ -93,11 +66,9 @@ CREATE TABLE step_run_dependency (
 CREATE TABLE inventory_event (
     id text PRIMARY KEY,
     kind text NOT NULL CHECK (kind IN (
-        'receive','transfer','split','pool','produce','consume','discard',
-        'ship','place','move','qc'
+        'opening_balance','transfer','consume','place','move','qc'
     )),
     step_run_id text REFERENCES step_run(id),
-    receipt_id text REFERENCES receipt(id),
     actor_id text NOT NULL,
     occurred_at TEXT NOT NULL,
     recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -105,7 +76,6 @@ CREATE TABLE inventory_event (
     event_order bigint NOT NULL UNIQUE,
     moved_container_id text REFERENCES container(id),
     to_parent_id text REFERENCES container(id),
-    CHECK ((kind = 'receive') = (receipt_id IS NOT NULL)),
     CHECK (
         (kind IN ('place','move') AND moved_container_id IS NOT NULL AND to_parent_id IS NOT NULL)
         OR (kind NOT IN ('place','move') AND moved_container_id IS NULL AND to_parent_id IS NULL)
@@ -113,7 +83,7 @@ CREATE TABLE inventory_event (
     CHECK (to_parent_id <> moved_container_id)
 );
 
--- A split has one debit and one or more credits. A pure relocation has zero entries.
+-- A transfer has one debit and one credit. A pure relocation has zero entries.
 CREATE TABLE stock_entry (
     event_id text NOT NULL REFERENCES inventory_event(id),
     line_no integer NOT NULL CHECK (line_no > 0),
@@ -156,18 +126,4 @@ FROM stock_entry s JOIN inventory_event e ON e.id = s.event_id
 WHERE e.occurred_at <= CURRENT_TIMESTAMP
 GROUP BY s.lot_id, s.container_id;
 
--- Write-side rules across rows (perform in one transaction):
--- 1. Serialize concurrent writes on affected containers. Verify current parent,
---    reject containment cycles, and prevent negative balances, including on replay
---    after a backdated event. Register initial placements explicitly.
--- 2. Enforce event-specific line counts, signs, compatible units and lot identity.
---    Transfers balance by lot; production may change material and unit. A pool uses
---    a new output lot. Record independent well-to-well transfers as separate events.
--- 3. Record a debit for all remaining stock when discarding a filled container.
--- 4. Require one qc_decision for each qc event. Validate receipt/lot supplier match.
--- 5. Keep events and entries append-only.
--- 6. stock_balance is on-hand quantity. A usability policy additionally considers
---    current QC, expiry and storage history; reservations belong to planning.
---    lot.expires_at is a lot-wide deadline. Condition-specific expiry requires
---    an explicit stability policy and storage-condition history beyond this sketch.
 COMMIT;
